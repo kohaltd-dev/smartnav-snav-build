@@ -1,0 +1,77 @@
+name: Build SmartNav Vietnam SNAV map
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "tools/snav/**"
+      - ".github/workflows/build-snav.yml"
+      - "README.md"
+  workflow_dispatch:
+
+concurrency:
+  group: build-snav-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-snav:
+    name: Download, build and verify full Vietnam SNAV
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install PyOsmium
+        run: python -m pip install --disable-pip-version-check osmium
+
+      - name: Compile and run packer tests
+        run: |
+          python -m py_compile tools/snav/snav_pack.py tools/snav/test_snav_pack.py
+          python -m unittest discover -s tools/snav -p "test_*.py" -v
+
+      - name: Download full Vietnam OSM PBF and verify Geofabrik MD5
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/map-input
+          cd build/map-input
+          curl --fail --location --retry 5 --retry-delay 5 \
+            https://download.geofabrik.de/asia/vietnam-latest.osm.pbf \
+            --output vietnam-latest.osm.pbf
+          curl --fail --location --retry 5 --retry-delay 5 \
+            https://download.geofabrik.de/asia/vietnam-latest.osm.pbf.md5 \
+            --output vietnam-latest.osm.pbf.md5
+          md5sum --check vietnam-latest.osm.pbf.md5
+          ls -lh vietnam-latest.osm.pbf
+
+      - name: Build SNAV v2 package with 500 m grid
+        run: |
+          python tools/snav/snav_pack.py build \
+            --pbf build/map-input/vietnam-latest.osm.pbf \
+            --output build/smartnav_map_data_v3.snav
+
+      - name: Verify every cell, CRC and embedded PBF SHA-256
+        run: |
+          python tools/snav/snav_pack.py verify build/smartnav_map_data_v3.snav
+          shasum -a 256 build/smartnav_map_data_v3.snav
+          ls -lh build/smartnav_map_data_v3.snav
+
+      - name: Upload one complete SNAV package (no split parts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartnav-map-data-snav-v3
+          path: build/smartnav_map_data_v3.snav
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
